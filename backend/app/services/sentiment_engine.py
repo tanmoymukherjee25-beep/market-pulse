@@ -185,8 +185,8 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
     ]
 
     available = [item["score"] for item in components if item["score"] is not None]
-    enough_breadth = len(stock_rows) >= 40
-    enough_indices = len(valid_index_changes) >= 3
+    enough_breadth = len(stock_rows) == 50
+    enough_indices = len(valid_index_changes) == 5
     enough_vix = vix_value is not None
     enough_volume = volume_score is not None
     # Four independent core inputs drive the simple sentiment gauge.
@@ -228,7 +228,8 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         "commodities": commodities,
         "vix": {"symbol": VIX_SYMBOL, "value": vix_value},
         "limitations": [
-            "NIFTY 50 breadth is a 50-constituent proxy, not full NSE market breadth.",
+            "NIFTY 50 breadth is a 50-constituent proxy, not full NSE market breadth; the gauge is withheld unless all 50 constituent quotes are usable.",
+            "Multi-index momentum is withheld unless all five displayed index quotes are usable.",
             "India VIX is used as the volatility/risk-appetite proxy; its score mapping needs historical calibration.",
             "Volume confirmation is advancing-constituent volume share, not volume versus a historical average.",
             "Derivatives positioning uses the nearest active NIFTY futures price/OI quadrant as a directional proxy; it is not full options-chain positioning and requires validation.",
