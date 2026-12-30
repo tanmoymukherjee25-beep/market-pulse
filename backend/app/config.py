@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     fyers_redirect_uri: str = ""
     fyers_access_token: str = ""
     database_url: str = ""
+    cron_secret: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
