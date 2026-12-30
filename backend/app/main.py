@@ -4,6 +4,7 @@ from datetime import datetime, time, timedelta, timezone
 import asyncio
 from zoneinfo import ZoneInfo
 import hashlib
+import secrets
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -332,6 +333,68 @@ async def market_dashboard(request: Request) -> dict:
         raise HTTPException(status_code=status, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Unable to retrieve consolidated FYERS market snapshot") from exc
+    finally:
+        await client.close()
+
+
+@app.get("/api/market/collect")
+async def scheduled_market_collection(request: Request) -> dict:
+    """Authenticated scheduled collector. No browser cookie is required."""
+    configured_secret = settings.cron_secret
+    supplied = request.headers.get("authorization", "")
+    expected = f"Bearer {configured_secret}" if configured_secret else ""
+    if not configured_secret or not secrets.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Collector authentication failed")
+
+    session = await load_fyers_session(settings.database_url)
+    if not session:
+        raise HTTPException(status_code=503, detail="No unexpired server-side FYERS session")
+
+    try:
+        token = _token_fernet().decrypt(
+            str(session["encrypted_access_token"]).encode("ascii")
+        ).decode("utf-8")
+    except (InvalidToken, ValueError, UnicodeError) as exc:
+        raise HTTPException(status_code=503, detail="Stored FYERS session cannot be decrypted") from exc
+
+    symbols = (
+        [f"NSE:{ticker}-EQ" for ticker in NIFTY50]
+        + list(INDEX_SYMBOLS.values())
+        + [VIX_SYMBOL]
+        + list(MCX_SYMBOLS.values())
+    )
+    client = FyersDataClient(settings.fyers_app_id, token)
+    try:
+        payloads = []
+        for start in range(0, len(symbols), 50):
+            payloads.append(await client.quotes(symbols[start:start + 50]))
+        now = datetime.now(IST)
+        snapshot = {
+            "provider": "FYERS",
+            "as_of": now.isoformat(),
+            "market_state": "TRADING_WINDOW" if now.weekday() < 5 and time(9, 15) <= now.time().replace(tzinfo=None) <= time(15, 30) else "MARKET_CLOSED",
+            "score": None,
+            "label": "INSUFFICIENT VERIFIED DATA",
+            "score_type": "BACKGROUND_COLLECTION_NO_SCORE",
+            "score_method": "Automated background quote collection; sentiment withheld pending validated source timestamps.",
+            "score_ready": False,
+            "components": [],
+            "nifty_future_symbol": None,
+        }
+        stored = await persist_market_snapshot(settings.database_url, payloads, snapshot)
+        if not stored.get("persisted"):
+            raise HTTPException(status_code=503, detail="Market snapshot persistence failed")
+        return {
+            "status": "collected",
+            "provider": "FYERS",
+            "instrument_count": stored.get("instrument_count", 0),
+            "sentiment_calculated": False,
+            "captured_at": stored.get("captured_at"),
+        }
+    except FyersAPIError as exc:
+        if exc.status_code == 401:
+            raise HTTPException(status_code=503, detail="FYERS session expired; manual reauthentication required") from exc
+        raise HTTPException(status_code=502, detail="FYERS market collection failed") from exc
     finally:
         await client.close()
 
