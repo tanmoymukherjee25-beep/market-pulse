@@ -53,3 +53,16 @@ No weights or thresholds are final. Historical testing must precede release. Pre
 
 ## Project isolation
 This is a completely independent project. Do not clone, import, modify or deploy from any existing repository or Vercel project. Use only this dedicated repository and separately provisioned infrastructure.
+## Historical storage (PostgreSQL)
+
+The API can persist each successful dashboard snapshot to PostgreSQL. It stores the complete dashboard calculation, provider quote payloads, source timestamps, per-instrument observations, and data-quality flags. The schema is created idempotently on the first successful write.
+
+1. Create a dedicated PostgreSQL database for MARKET PULSE (Neon Free is sufficient for initial development; current allowance is 1 GB storage and 100 compute-hours/month).
+2. Add its pooled connection string to the dedicated Vercel project's Production environment as `DATABASE_URL`. Keep credentials out of GitHub and chat.
+3. Redeploy production so the environment variable is available.
+4. Open `/api/market/storage-status` and confirm `CONNECTED`.
+5. Open the dashboard while FYERS is authenticated. Each dashboard refresh then stores one snapshot; inspect `historical_storage` in the dashboard API response for `STORED`.
+
+The current collector stores observations when the dashboard is requested. It is not yet an unattended intraday collector: automatic scheduled collection requires server-side encrypted FYERS session storage and a supported schedule plan. Never infer continuous historical coverage from occasional dashboard refreshes.
+
+Tables: `market_snapshots`, `instrument_observations`, and `universe_membership`. The membership table is reserved for dated constituent-universe history so future backtests can avoid survivorship bias.
