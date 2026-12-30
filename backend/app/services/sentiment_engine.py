@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import datetime, time, timezone
+import re
 from zoneinfo import ZoneInfo
 from typing import Any
 
@@ -65,7 +66,27 @@ def _market_state(now: datetime) -> str:
     return "MARKET_CLOSED"
 
 
-def build_dashboard_payload(quote_payloads: list[dict[str, Any]]) -> dict[str, Any]:
+
+def select_nearest_nifty_future(instruments: dict[str, dict[str, Any]]) -> str | None:
+    """Select nearest active standard NIFTY index future from official NSE_FO master."""
+    today = datetime.now(timezone.utc).date()
+    pattern = re.compile(r"^NSE:NIFTY[0-9]{2}[A-Z]{3}FUT$", re.IGNORECASE)
+    candidates = []
+    for symbol, details in instruments.items():
+        if not pattern.fullmatch(symbol) or not isinstance(details, dict):
+            continue
+        if str(details.get("tradeStatus", "1")) != "1":
+            continue
+        try:
+            expiry = datetime.fromtimestamp(int(float(details.get("expiryDate"))), tz=timezone.utc).date()
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        if expiry >= today:
+            candidates.append((expiry, symbol))
+    return min(candidates)[1] if candidates else None
+
+
+def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_symbol: str | None = None) -> dict[str, Any]:
     quotes: dict[str, dict[str, Any]] = {}
     for payload in quote_payloads:
         quotes.update(_item_map(payload))
@@ -119,6 +140,32 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]]) -> dict[str, A
     vix_value = _num(quotes.get(VIX_SYMBOL, {}).get("lp"))
     volatility_score = _clamp(100 - ((vix_value - 10) * 5)) if vix_value is not None else None
 
+    future = quotes.get(nifty_future_symbol or "", {})
+    future_change = _num(future.get("chp"))
+    oi_change_pct = _num(future.get("oichp"))
+    oi_change = _num(future.get("oich"))
+    derivatives_score = None
+    derivatives_detail = "Nearest NIFTY futures quote or open-interest change unavailable"
+    if future_change is not None and (oi_change_pct is not None or oi_change is not None):
+        oi_direction = oi_change_pct if oi_change_pct is not None else oi_change
+        intensity = min(40.0, abs(oi_direction) * 2.0)
+        if future_change > 0 and oi_direction > 0:
+            derivatives_score = _clamp(50 + intensity)
+            interpretation = "Long build-up"
+        elif future_change < 0 and oi_direction > 0:
+            derivatives_score = _clamp(50 - intensity)
+            interpretation = "Short build-up"
+        elif future_change > 0 and oi_direction < 0:
+            derivatives_score = _clamp(50 + min(25.0, abs(oi_direction) * 1.25))
+            interpretation = "Short covering"
+        elif future_change < 0 and oi_direction < 0:
+            derivatives_score = _clamp(50 - min(25.0, abs(oi_direction) * 1.25))
+            interpretation = "Long unwinding"
+        else:
+            derivatives_score = 50.0
+            interpretation = "No material price/OI direction"
+        derivatives_detail = f"{interpretation} · futures {future_change:+.2f}% · OI change {oi_direction:+.2f}"
+
     components = [
         {"key": "breadth", "name": "Market breadth", "score": breadth_score,
          "detail": f"{advancing} advancing · {declining} declining · {unchanged} unchanged of {len(stock_rows)} constituents",
@@ -132,18 +179,19 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]]) -> dict[str, A
         {"key": "volume", "name": "Volume confirmation", "score": volume_score,
          "detail": f"Advancing constituents account for {volume_score:.1f}% of observed constituent volume" if volume_score is not None else "Usable constituent volume unavailable",
          "coverage": f"{len(stock_rows)}/50"},
-        {"key": "derivatives", "name": "Derivatives positioning", "score": None,
-         "detail": "Not yet integrated; no derivatives contribution is fabricated",
-         "coverage": "0/1"},
+        {"key": "derivatives", "name": "Derivatives positioning", "score": derivatives_score,
+         "detail": derivatives_detail,
+         "coverage": "1/1" if derivatives_score is not None else "0/1"},
     ]
 
-    available = [item["score"] for item in components[:4] if item["score"] is not None]
+    available = [item["score"] for item in components if item["score"] is not None]
     enough_breadth = len(stock_rows) >= 40
     enough_indices = len(valid_index_changes) >= 3
     enough_vix = vix_value is not None
     enough_volume = volume_score is not None
-    ready = enough_breadth and enough_indices and enough_vix and enough_volume
-    score = round(sum(available) / len(available)) if ready and len(available) == 4 else None
+    enough_derivatives = derivatives_score is not None
+    ready = enough_breadth and enough_indices and enough_vix and enough_volume and enough_derivatives
+    score = round(sum(available) / len(available)) if ready and len(available) == 5 else None
 
     if score is None:
         label = "INSUFFICIENT VERIFIED DATA"
@@ -165,8 +213,8 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]]) -> dict[str, A
         "data_state": "QUOTE_SNAPSHOT_NOT_TICK_STREAM",
         "score": score,
         "label": label,
-        "score_type": "PROVISIONAL_4_FACTOR_EQUAL_WEIGHT",
-        "score_method": "Arithmetic mean of breadth, index momentum, India VIX risk appetite and advancing-volume share. Equal weights are a prototype assumption, not a validated final methodology.",
+        "score_type": "PROVISIONAL_5_FACTOR_EQUAL_WEIGHT",
+        "score_method": "Arithmetic mean of five equally weighted inputs: NIFTY 50 breadth, multi-index momentum, India VIX risk appetite, advancing-volume share and nearest NIFTY futures price/open-interest quadrant. Equal weights and mappings are prototype assumptions requiring historical validation.",
         "score_ready": ready,
         "coverage": {"nifty50_constituents": len(stock_rows), "nifty50_expected": 50},
         "breadth": {"advancing": advancing, "declining": declining, "unchanged": unchanged,
@@ -180,7 +228,7 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]]) -> dict[str, A
             "NIFTY 50 breadth is a 50-constituent proxy, not full NSE market breadth.",
             "India VIX is used as the volatility/risk-appetite proxy; its score mapping needs historical calibration.",
             "Volume confirmation is advancing-constituent volume share, not volume versus a historical average.",
-            "Derivatives positioning is not yet included; the score is explicitly provisional and four-factor.",
+            "Derivatives positioning uses the nearest active NIFTY futures price/OI quadrant as a directional proxy; it is not full options-chain positioning and requires validation.",
             "FYERS quote snapshots are not tick-by-tick streaming. Do not label this data LIVE.",
             "The constituent universe is a dated snapshot and must be refreshed after official index reviews.",
         ],
