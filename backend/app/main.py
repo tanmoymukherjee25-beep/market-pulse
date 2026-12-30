@@ -260,6 +260,7 @@ async def market_dashboard(request: Request) -> dict:
         for start in range(0, len(symbols), 50):
             payloads.append(await client.quotes(symbols[start:start + 50]))
         result = build_dashboard_payload(payloads, future_symbol)
+        result["nifty_future_symbol"] = future_symbol
 
         # Fetch daily candles for the five displayed indices and calculate
         # completed-session returns. Requests are spaced to respect FYERS limits.
