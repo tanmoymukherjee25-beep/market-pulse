@@ -40,12 +40,15 @@ def test_sentiment_score_requires_all_four_core_inputs():
     assert payload["score_ready"] is False
 
 
-def test_rest_quote_day_marker_does_not_enable_sentiment_score():
+def test_complete_rest_snapshot_produces_provisional_sentiment_score():
     payload = build_dashboard_payload([{"d": _complete_snapshot()}])
-    # Test fixtures contain a tt value, but FYERS tt is only a day marker.
-    assert payload["score_ready"] is False
-    assert payload["score"] is None
-    assert payload["label"] == "INSUFFICIENT VERIFIED DATA"
+    # FYERS tt remains untrusted, but complete snapshot inputs can produce
+    # a provisional gauge value with the timestamp limitation disclosed.
+    assert payload["score_ready"] is True
+    assert isinstance(payload["score"], (int, float))
+    assert 0 <= payload["score"] <= 100
+    assert payload["score_confidence"] == "PROVISIONAL"
+    assert payload["score_data_quality"] == "REST_SNAPSHOT_SOURCE_TIMESTAMP_UNVERIFIED"
     assert payload["quote_timestamp_quality"]["complete"] is False
     assert "day marker" in payload["quote_timestamp_quality"]["reason"]
     assert payload["coverage"]["nifty50_constituents"] == 50
@@ -60,8 +63,9 @@ def test_derivatives_is_supplementary_and_does_not_change_core_score():
     with_future = build_dashboard_payload(
         [{"d": rows + [future]}], "NSE:NIFTY27JANFUT"
     )
-    assert with_future["score"] is None
-    assert base["score"] is None
+    assert with_future["score"] is not None
+    assert base["score"] is not None
+    assert with_future["score"] == base["score"]
     assert with_future["components"][4]["score"] is not None
 
 
@@ -87,10 +91,10 @@ def test_missing_constituent_quote_withholds_sentiment_score():
     assert payload["score_ready"] is False
     assert payload["score"] is None
     assert payload["coverage"]["nifty50_constituents"] == 49
-def test_missing_provider_timestamp_withholds_sentiment_score():
+def test_missing_provider_timestamp_does_not_hide_provisional_snapshot_score():
     rows = _complete_snapshot()
     rows[0]["v"].pop("tt")
     payload = build_dashboard_payload([{"d": rows}])
-    assert payload["score_ready"] is False
-    assert payload["score"] is None
+    assert payload["score_ready"] is True
+    assert payload["score"] is not None
     assert payload["quote_timestamp_quality"]["complete"] is False
