@@ -11,6 +11,7 @@ from fastapi.responses import RedirectResponse
 from app.config import settings
 from app.services.fyers_auth import build_login_url, create_oauth_state, validate_oauth_state
 from app.services.fyers_token import exchange_auth_code
+from app.services.fyers_client import FyersAPIError, FyersDataClient
 
 app = FastAPI(
     title="market-pulse API",
@@ -103,6 +104,41 @@ async def fyers_status(request: Request) -> dict[str, bool | str]:
     except (InvalidToken, ValueError):
         return {"connected": False, "provider": "FYERS"}
     return {"connected": True, "provider": "FYERS"}
+
+
+@app.get("/api/market/quote")
+async def market_quote(
+    request: Request,
+    symbol: str = "NSE:NIFTY50-INDEX",
+) -> dict:
+    """Return a live FYERS quote for one requested symbol; never expose the token."""
+    encrypted = request.cookies.get(TOKEN_COOKIE)
+    if not encrypted:
+        raise HTTPException(status_code=401, detail="FYERS session is not connected")
+    try:
+        token = _token_fernet().decrypt(encrypted.encode("ascii")).decode("utf-8")
+    except (InvalidToken, ValueError, UnicodeError) as exc:
+        raise HTTPException(status_code=401, detail="FYERS session is invalid or expired") from exc
+
+    if not symbol.strip() or len(symbol) > 80:
+        raise HTTPException(status_code=400, detail="A valid FYERS symbol is required")
+
+    client = FyersDataClient(settings.fyers_app_id, token)
+    try:
+        payload = await client.quotes([symbol.strip()])
+    except FyersAPIError as exc:
+        status = 401 if exc.status_code == 401 else 502
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Unable to retrieve market quote from FYERS") from exc
+    finally:
+        await client.close()
+
+    return {
+        "provider": "FYERS",
+        "instrument": symbol.strip(),
+        "market_data": payload,
+    }
 
 
 @app.post("/api/fyers/logout")
