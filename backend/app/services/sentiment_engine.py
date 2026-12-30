@@ -152,8 +152,15 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
     earliest_source_epoch = min(required_quote_epochs) if required_quote_epochs else None
     source_spread_seconds = latest_source_epoch - earliest_source_epoch if latest_source_epoch is not None and earliest_source_epoch is not None else None
     source_age_seconds = int(now.timestamp()) - latest_source_epoch if latest_source_epoch is not None else None
+    oldest_source_age_seconds = int(now.timestamp()) - earliest_source_epoch if earliest_source_epoch is not None else None
     trading_window = _market_state(now) == "TRADING_WINDOW"
-    timestamps_fresh = timestamps_same_session and source_age_seconds is not None and (source_age_seconds <= 300 if trading_window else source_age_seconds <= 36 * 3600)
+    max_allowed_age = 300 if trading_window else 36 * 3600
+    timestamps_fresh = (
+        timestamps_same_session
+        and oldest_source_age_seconds is not None
+        and oldest_source_age_seconds >= -60
+        and oldest_source_age_seconds <= max_allowed_age
+    )
 
     advancing = sum(1 for row in stock_rows if row["change_pct"] > 0)
     declining = sum(1 for row in stock_rows if row["change_pct"] < 0)
@@ -248,7 +255,7 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         "as_of": now.isoformat(),
         "market_state": _market_state(now),
         "data_state": "QUOTE_SNAPSHOT_NOT_TICK_STREAM",
-        "quote_timestamp_quality": {"complete": timestamps_complete, "same_session_date": timestamps_same_session, "fresh_for_current_state": timestamps_fresh, "source_age_seconds": source_age_seconds, "source_timestamp_spread_seconds": source_spread_seconds, "missing_timestamp_count": len(missing_quote_timestamps), "missing_timestamp_symbols": missing_quote_timestamps[:10]},
+        "quote_timestamp_quality": {"complete": timestamps_complete, "same_session_date": timestamps_same_session, "fresh_for_current_state": timestamps_fresh, "source_age_seconds": source_age_seconds, "oldest_source_age_seconds": oldest_source_age_seconds, "source_timestamp_spread_seconds": source_spread_seconds, "missing_timestamp_count": len(missing_quote_timestamps), "missing_timestamp_symbols": missing_quote_timestamps[:10]},
         "score": score,
         "label": label,
         "score_type": "PROVISIONAL_4_FACTOR_EQUAL_WEIGHT",
