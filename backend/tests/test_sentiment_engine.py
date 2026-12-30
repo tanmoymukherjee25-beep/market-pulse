@@ -24,11 +24,14 @@ def test_sentiment_score_is_provisional_when_four_inputs_are_available():
     rows = [_quote(symbol, 1.0 if i < 35 else -0.5, 1000) for i, symbol in enumerate(symbols)]
     rows += [_quote(symbol, 0.4, 0, 25000) for symbol in INDEX_SYMBOLS.values()]
     rows += [_quote(VIX_SYMBOL, 0.0, 0, 14.0)]
-    payload = build_dashboard_payload([{"d": rows[:50]}, {"d": rows[50:]}])
+    future = _quote("NSE:NIFTY27JANFUT", 0.4, 0, 25000)
+    future["v"]["oichp"] = 5.0
+    rows.append(future)
+    payload = build_dashboard_payload([{"d": rows[:50]}, {"d": rows[50:]}], "NSE:NIFTY27JANFUT")
     assert payload["score_ready"] is True
     assert isinstance(payload["score"], int)
     assert 0 <= payload["score"] <= 100
-    assert payload["score_type"] == "PROVISIONAL_4_FACTOR_EQUAL_WEIGHT"
+    assert payload["score_type"] == "PROVISIONAL_5_FACTOR_EQUAL_WEIGHT"
     assert payload["components"][4]["score"] is None
     assert payload["coverage"]["nifty50_constituents"] == 50
 
