@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from .symbol_master import SymbolMasterSnapshot
+from .symbol_master import SymbolMasterSnapshot, find_symbols
 
 
 @dataclass(frozen=True)
@@ -119,6 +119,18 @@ def build_coverage_report(
             continue
 
         candidates = discover_instrument(spec, snapshot)
+        discovery_candidates = []
+        if spec.instrument_kind == "index" and not candidates and spec.key == "NIFTY_SMALLCAP_250":
+            for item in find_symbols(snapshot, "SMALLCAP", limit=100):
+                ticker = str(item.get("symbol", ""))
+                label = str(item.get("exSymName") or item.get("symDetails") or "")
+                if ticker.upper().endswith("-INDEX") and "SMALLCAP" in (ticker + " " + label).upper():
+                    discovery_candidates.append({
+                        "symbol": ticker,
+                        "provider_name": label,
+                        "trade_status": item.get("tradeStatus"),
+                        "fy_token": item.get("fyToken"),
+                    })
         report.append({
             "key": spec.key,
             "name": spec.display_name,
@@ -127,6 +139,7 @@ def build_coverage_report(
             "status": "EXACT_MATCH_FOUND" if candidates else "NOT_FOUND_IN_CURRENT_MASTER",
             "candidate_count": len(candidates),
             "candidates": candidates,
+            "discovery_candidates": discovery_candidates,
             "selection_policy": (
                 "Exact ticker only; quote test required"
                 if spec.instrument_kind == "index"
