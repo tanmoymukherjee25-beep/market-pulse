@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 
 
-DATA_BASE_URL = "https://api-t1.fyers.in/data"
+API_BASE_URL = "https://api-t1.fyers.in"
 
 
 class FyersAPIError(RuntimeError):
@@ -29,7 +29,7 @@ class FyersDataClient:
         self._authorization = f"{app_id}:{access_token}"
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
-            base_url=DATA_BASE_URL,
+            base_url=API_BASE_URL,
             timeout=20.0,
             headers={"Authorization": self._authorization},
         )
@@ -65,7 +65,7 @@ class FyersDataClient:
             raise ValueError("At least one symbol is required")
         if len(clean) > 50:
             raise ValueError("FYERS Standard supports at most 50 quote symbols per request")
-        return await self._get("/quotes", {"symbols": ",".join(clean)})
+        return await self._get("/data/quotes", {"symbols": ",".join(clean)})
 
     async def history(
         self,
@@ -85,7 +85,7 @@ class FyersDataClient:
         if resolution not in {"D", "1D", "1W", "1M"} and (range_to - range_from).days > 100:
             raise ValueError("Intraday requests are limited to 100 days")
         return await self._get(
-            "/history",
+            "/data/history",
             {
                 "symbol": symbol,
                 "resolution": resolution,
