@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
-from .symbol_master import SymbolMasterSnapshot, find_symbols
+from .symbol_master import SymbolMasterSnapshot
 
 
 @dataclass(frozen=True)
@@ -11,50 +13,92 @@ class InstrumentSpec:
     key: str
     display_name: str
     segment: str
-    search_terms: tuple[str, ...]
-    instrument_kind: str
+    exact_tickers: tuple[str, ...] = ()
+    commodity_code: str | None = None
+    instrument_kind: str = "index"
 
 
+# Index tickers are candidates only when the exact ticker exists in today's
+# official NSE_CM master. Do not manufacture symbols from display names.
 TARGET_INSTRUMENTS = (
-    InstrumentSpec("NIFTY_50", "NIFTY 50", "NSE_CM", ("NIFTY50-INDEX",), "index"),
-    InstrumentSpec("NIFTY_500", "NIFTY 500", "NSE_CM", ("NIFTY500-INDEX",), "index"),
-    InstrumentSpec("BANK_NIFTY", "BANK NIFTY", "NSE_CM", ("NIFTYBANK-INDEX", "BANKNIFTY-INDEX"), "index"),
-    InstrumentSpec("NIFTY_MIDCAP_150", "NIFTY MIDCAP 150", "NSE_CM", ("NIFTYMIDCAP150-INDEX",), "index"),
-    InstrumentSpec("NIFTY_SMALLCAP_250", "NIFTY SMALLCAP 250", "NSE_CM", ("NIFTYSMALLCAP250-INDEX",), "index"),
-    InstrumentSpec("GOLD", "Gold (MCX futures)", "MCX_COM", ("GOLD",), "commodity_future"),
-    InstrumentSpec("SILVER", "Silver (MCX futures)", "MCX_COM", ("SILVER",), "commodity_future"),
-    InstrumentSpec("CRUDE_OIL", "Crude Oil (MCX futures)", "MCX_COM", ("CRUDEOIL",), "commodity_future"),
+    InstrumentSpec("NIFTY_50", "NIFTY 50", "NSE_CM", ("NSE:NIFTY50-INDEX",)),
+    InstrumentSpec("NIFTY_500", "NIFTY 500", "NSE_CM", ("NSE:NIFTY500-INDEX",)),
+    InstrumentSpec("BANK_NIFTY", "BANK NIFTY", "NSE_CM",
+                   ("NSE:NIFTYBANK-INDEX", "NSE:BANKNIFTY-INDEX")),
+    InstrumentSpec("NIFTY_MIDCAP_150", "NIFTY MIDCAP 150", "NSE_CM",
+                   ("NSE:NIFTYMIDCAP150-INDEX",)),
+    InstrumentSpec("NIFTY_SMALLCAP_250", "NIFTY SMALLCAP 250", "NSE_CM",
+                   ("NSE:NIFTYSMALLCAP250-INDEX",)),
+    InstrumentSpec("GOLD", "Gold (standard MCX futures)", "MCX_COM",
+                   commodity_code="GOLD", instrument_kind="commodity_future"),
+    InstrumentSpec("SILVER", "Silver (standard MCX futures)", "MCX_COM",
+                   commodity_code="SILVER", instrument_kind="commodity_future"),
+    InstrumentSpec("CRUDE_OIL", "Crude Oil (standard MCX futures)", "MCX_COM",
+                   commodity_code="CRUDEOIL", instrument_kind="commodity_future"),
 )
+
+
+def _expiry_iso(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    try:
+        stamp = int(float(value))
+        # FYERS symbol-master expiryDate is an epoch timestamp.
+        return datetime.fromtimestamp(stamp, tz=timezone.utc).date().isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def discover_instrument(
     spec: InstrumentSpec,
     snapshot: SymbolMasterSnapshot,
 ) -> list[dict[str, Any]]:
-    """Return candidate matches; never silently select an arbitrary contract."""
-    candidates: list[dict[str, Any]] = []
-    for term in spec.search_terms:
-        candidates.extend(find_symbols(snapshot, term, limit=100))
-    # De-duplicate by exact provider symbol.
-    unique = {str(item.get("symbol")): item for item in candidates}
-    results = list(unique.values())
+    """Resolve only exact index tickers or standard, dated MCX futures.
 
+    No arbitrary contract is selected. Commodity candidates are returned with
+    exact expiry metadata so a later quote/permission test can select safely.
+    """
     if spec.instrument_kind == "index":
-        # Indexes must match the exact index ticker, not merely a similar name.
-        expected = {term.upper() for term in spec.search_terms}
-        results = [
-            item for item in results
-            if str(item.get("symbol", "")).upper().split(":")[-1] in expected
-        ]
-    else:
-        # Commodity results are candidates only. Caller must select a live,
-        # non-expired contract and show its expiry to the user.
-        results = [
-            item for item in results
-            if str(item.get("symbol", "")).upper().startswith("MCX:")
-            and any(term in str(item.get("symbol", "")).upper() for term in spec.search_terms)
-        ]
-    return sorted(results, key=lambda item: str(item.get("symbol", "")))
+        found = []
+        for ticker in spec.exact_tickers:
+            details = snapshot.instruments.get(ticker)
+            if isinstance(details, dict):
+                found.append({
+                    "symbol": ticker,
+                    "provider_name": details.get("exSymName") or details.get("symDetails"),
+                    "trade_status": details.get("tradeStatus"),
+                    "fy_token": details.get("fyToken"),
+                })
+        return found
+
+    if not spec.commodity_code:
+        return []
+
+    # Standard-size contracts only. This deliberately excludes mini/micro
+    # variants (e.g. GOLDM / SILVERM) rather than mixing unlike contracts.
+    pattern = re.compile(
+        rf"^MCX:{re.escape(spec.commodity_code)}\\d{{2}}[A-Z]{{3}}FUT$",
+        re.IGNORECASE,
+    )
+    today = datetime.now(timezone.utc).date()
+    found = []
+    for ticker, details in snapshot.instruments.items():
+        if not pattern.fullmatch(ticker):
+            continue
+        if not isinstance(details, dict) or str(details.get("tradeStatus", "1")) != "1":
+            continue
+        expiry = _expiry_iso(details.get("expiryDate"))
+        if not expiry or expiry < today.isoformat():
+            continue
+        found.append({
+            "symbol": ticker,
+            "expiry_date": expiry,
+            "trade_status": details.get("tradeStatus"),
+            "lot_size": details.get("minLotSize"),
+            "tick_size": details.get("tickSize"),
+            "fy_token": details.get("fyToken"),
+        })
+    return sorted(found, key=lambda item: (item["expiry_date"], item["symbol"]))
 
 
 def build_coverage_report(
@@ -67,6 +111,7 @@ def build_coverage_report(
             report.append({
                 "key": spec.key,
                 "name": spec.display_name,
+                "provider": "FYERS",
                 "segment": spec.segment,
                 "status": "MASTER_NOT_LOADED",
                 "candidates": [],
@@ -77,11 +122,26 @@ def build_coverage_report(
         report.append({
             "key": spec.key,
             "name": spec.display_name,
+            "provider": "FYERS",
             "segment": spec.segment,
-            "status": "CANDIDATES_FOUND" if candidates else "NOT_FOUND",
+            "status": "EXACT_MATCH_FOUND" if candidates else "NOT_FOUND_IN_CURRENT_MASTER",
             "candidate_count": len(candidates),
             "candidates": candidates,
-            "requires_quote_test": True,
-            "requires_history_test": True,
+            "selection_policy": (
+                "Exact ticker only; quote test required"
+                if spec.instrument_kind == "index"
+                else "Standard-size active futures only; expiry shown; quote test required"
+            ),
         })
+
+    # Bitcoin is intentionally separate: it is not a FYERS/NSE/MCX instrument.
+    report.append({
+        "key": "BITCOIN",
+        "name": "Bitcoin",
+        "provider": "EXTERNAL_PROVIDER_REQUIRED",
+        "segment": None,
+        "status": "NOT_CONFIGURED",
+        "candidates": [],
+        "selection_policy": "Choose a quote currency and confirm provider display/licensing terms before integration",
+    })
     return report
