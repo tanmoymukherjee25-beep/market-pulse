@@ -8,6 +8,8 @@ import hashlib
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 
 from app.config import settings
 from app.services.fyers_auth import build_login_url, create_oauth_state, validate_oauth_state
@@ -214,3 +216,9 @@ async def market_quote(
 async def fyers_logout(response: Response) -> dict[str, str]:
     response.delete_cookie(TOKEN_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     return {"status": "disconnected", "provider": "FYERS"}
+
+
+# Serve the mobile-first dashboard from the same-origin FastAPI application.
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+if _STATIC_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=str(_STATIC_DIR), html=True), name="dashboard")
