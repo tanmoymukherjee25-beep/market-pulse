@@ -1,3 +1,6 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from app.services.sentiment_engine import (
     INDEX_SYMBOLS, VIX_SYMBOL, NIFTY50, build_dashboard_payload
 )
@@ -8,6 +11,7 @@ def _quote(symbol, chp=0.0, volume=1000, lp=100.0, **extra):
         "lp": lp, "ch": chp, "chp": chp,
         "high_price": lp + 1, "low_price": lp - 1,
         "volume": volume,
+        "tt": int(datetime.now(ZoneInfo("Asia/Kolkata")).timestamp()),
     }
     values.update(extra)
     return {"n": symbol, "v": values}
