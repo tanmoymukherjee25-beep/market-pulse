@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
+import asyncio
 from zoneinfo import ZoneInfo
 import hashlib
 
@@ -12,6 +13,8 @@ from app.config import settings
 from app.services.fyers_auth import build_login_url, create_oauth_state, validate_oauth_state
 from app.services.fyers_token import exchange_auth_code
 from app.services.fyers_client import FyersAPIError, FyersDataClient
+from app.services.symbol_master import fetch_symbol_master
+from app.services.instrument_catalogue import build_coverage_report
 
 app = FastAPI(
     title="market-pulse API",
@@ -22,6 +25,9 @@ app = FastAPI(
 STATE_COOKIE = "mp_fyers_oauth_state"
 TOKEN_COOKIE = "mp_fyers_session"
 IST = ZoneInfo("Asia/Kolkata")
+_CATALOGUE_CACHE: dict | None = None
+_CATALOGUE_CACHE_AT: datetime | None = None
+_CATALOGUE_CACHE_TTL = timedelta(hours=6)
 
 
 def _token_fernet() -> Fernet:
@@ -104,6 +110,69 @@ async def fyers_status(request: Request) -> dict[str, bool | str]:
     except (InvalidToken, ValueError):
         return {"connected": False, "provider": "FYERS"}
     return {"connected": True, "provider": "FYERS"}
+
+
+@app.get("/api/market/catalogue")
+async def market_catalogue() -> dict:
+    """Discover the agreed MARKET PULSE instruments from official daily masters.
+
+    Symbol masters are public metadata. Cache for six hours to avoid downloading
+    large files on every page load. No guessed symbols or silent contract rolls.
+    """
+    global _CATALOGUE_CACHE, _CATALOGUE_CACHE_AT
+    now = datetime.now(timezone.utc)
+    if (
+        _CATALOGUE_CACHE is not None
+        and _CATALOGUE_CACHE_AT is not None
+        and now - _CATALOGUE_CACHE_AT < _CATALOGUE_CACHE_TTL
+    ):
+        return _CATALOGUE_CACHE
+
+    try:
+        nse_snapshot, mcx_snapshot = await asyncio.gather(
+            fetch_symbol_master("NSE_CM"),
+            fetch_symbol_master("MCX_COM"),
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to retrieve the official FYERS instrument masters",
+        ) from exc
+
+    report = build_coverage_report({
+        "NSE_CM": nse_snapshot,
+        "MCX_COM": mcx_snapshot,
+    })
+    result = {
+        "as_of": now.isoformat(),
+        "refresh_policy": "6-hour in-process cache; source masters are refreshed by FYERS daily",
+        "sources": [
+            {
+                "provider": "FYERS",
+                "segment": nse_snapshot.segment,
+                "retrieved_at": nse_snapshot.retrieved_at,
+                "sha256": nse_snapshot.sha256,
+                "instrument_count": len(nse_snapshot.instruments),
+            },
+            {
+                "provider": "FYERS",
+                "segment": mcx_snapshot.segment,
+                "retrieved_at": mcx_snapshot.retrieved_at,
+                "sha256": mcx_snapshot.sha256,
+                "instrument_count": len(mcx_snapshot.instruments),
+            },
+        ],
+        "coverage": report,
+        "notes": [
+            "Exact index tickers are matched only when present in the current NSE capital-market master.",
+            "Commodity candidates are standard-size active futures with explicit expiry; no contract is auto-selected.",
+            "Bitcoin is separate from FYERS and remains unconfigured pending provider, quote-currency and display-rights review.",
+            "A catalogue match is not proof of live quote permission; every selected symbol still requires a quote test.",
+        ],
+    }
+    _CATALOGUE_CACHE = result
+    _CATALOGUE_CACHE_AT = now
+    return result
 
 
 @app.get("/api/market/quote")
