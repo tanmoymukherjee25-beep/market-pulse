@@ -17,6 +17,7 @@ from app.services.fyers_token import exchange_auth_code
 from app.services.fyers_client import FyersAPIError, FyersDataClient
 from app.services.symbol_master import fetch_symbol_master
 from app.services.instrument_catalogue import build_coverage_report
+from app.services.sentiment_engine import NIFTY50, INDEX_SYMBOLS, VIX_SYMBOL, MCX_SYMBOLS, build_dashboard_payload
 
 app = FastAPI(
     title="market-pulse API",
@@ -175,6 +176,40 @@ async def market_catalogue() -> dict:
     _CATALOGUE_CACHE = result
     _CATALOGUE_CACHE_AT = now
     return result
+
+
+
+@app.get("/api/market/dashboard")
+async def market_dashboard(request: Request) -> dict:
+    """Return one consolidated snapshot for the dashboard and provisional sentiment engine.
+
+    Uses two batched quote calls (50-symbol maximum each) instead of firing a
+    separate REST request for every card. This reduces rate-limit pressure.
+    """
+    encrypted = request.cookies.get(TOKEN_COOKIE)
+    if not encrypted:
+        raise HTTPException(status_code=401, detail="FYERS session is not connected")
+    try:
+        token = _token_fernet().decrypt(encrypted.encode("ascii")).decode("utf-8")
+    except (InvalidToken, ValueError, UnicodeError) as exc:
+        raise HTTPException(status_code=401, detail="FYERS session is invalid or expired") from exc
+
+    constituent_symbols = [f"NSE:{ticker}-EQ" for ticker in NIFTY50]
+    other_symbols = list(INDEX_SYMBOLS.values()) + [VIX_SYMBOL] + list(MCX_SYMBOLS.values())
+    symbols = constituent_symbols + other_symbols
+    client = FyersDataClient(settings.fyers_app_id, token)
+    try:
+        payloads = []
+        for start in range(0, len(symbols), 50):
+            payloads.append(await client.quotes(symbols[start:start + 50]))
+        return build_dashboard_payload(payloads)
+    except FyersAPIError as exc:
+        status = 401 if exc.status_code == 401 else 502
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Unable to retrieve consolidated FYERS market snapshot") from exc
+    finally:
+        await client.close()
 
 
 @app.get("/api/market/quote")
