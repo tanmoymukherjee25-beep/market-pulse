@@ -40,14 +40,14 @@ def test_sentiment_score_requires_all_four_core_inputs():
     assert payload["score_ready"] is False
 
 
-def test_four_factor_score_is_equal_weighted_and_bounded():
+def test_rest_quote_day_marker_does_not_enable_sentiment_score():
     payload = build_dashboard_payload([{"d": _complete_snapshot()}])
-    assert payload["score_ready"] is True
-    # Breadth 70, momentum 56.7, VIX 80, advancing-volume share 70.
-    assert payload["score"] == 69
-    assert payload["label"] == "GREED"
-    assert payload["score_type"] == "PROVISIONAL_4_FACTOR_EQUAL_WEIGHT"
-    assert payload["components"][4]["score"] is None
+    # Test fixtures contain a tt value, but FYERS tt is only a day marker.
+    assert payload["score_ready"] is False
+    assert payload["score"] is None
+    assert payload["label"] == "INSUFFICIENT VERIFIED DATA"
+    assert payload["quote_timestamp_quality"]["complete"] is False
+    assert "day marker" in payload["quote_timestamp_quality"]["reason"]
     assert payload["coverage"]["nifty50_constituents"] == 50
 
 
@@ -60,7 +60,8 @@ def test_derivatives_is_supplementary_and_does_not_change_core_score():
     with_future = build_dashboard_payload(
         [{"d": rows + [future]}], "NSE:NIFTY27JANFUT"
     )
-    assert with_future["score"] == base["score"]
+    assert with_future["score"] is None
+    assert base["score"] is None
     assert with_future["components"][4]["score"] is not None
 
 
