@@ -65,10 +65,20 @@ def test_constituent_universe_has_fifty_unique_tickers():
     assert len(set(NIFTY50)) == 50
 
 
-def test_missing_index_quote_does_not_allow_three_index_momentum():
+def test_missing_index_quote_withholds_sentiment_score():
     rows = _complete_snapshot()
     rows = [row for row in rows if row["n"] != list(INDEX_SYMBOLS.values())[0]]
     payload = build_dashboard_payload([{"d": rows}])
-    # Four remaining indices are enough; a single missing index is tolerated.
-    assert payload["score_ready"] is True
+    # A partial index set must not produce a potentially biased market score.
+    assert payload["score_ready"] is False
+    assert payload["score"] is None
     assert payload["components"][1]["coverage"] == "4/5"
+
+
+def test_missing_constituent_quote_withholds_sentiment_score():
+    rows = _complete_snapshot()
+    rows = [row for row in rows if row["n"] != f"NSE:{NIFTY50[0]}-EQ"]
+    payload = build_dashboard_payload([{"d": rows}])
+    assert payload["score_ready"] is False
+    assert payload["score"] is None
+    assert payload["coverage"]["nifty50_constituents"] == 49
