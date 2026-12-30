@@ -191,6 +191,65 @@ async def persist_market_snapshot(
             await connection.close()
 
 
+async def store_fyers_session(
+    database_url: str,
+    encrypted_access_token: str,
+    expires_at: datetime,
+) -> bool:
+    """Persist the already-encrypted FYERS token for server-side scheduled jobs."""
+    if not database_url:
+        return False
+    connection = None
+    try:
+        connection = await asyncio.wait_for(
+            asyncpg.connect(_dsn(database_url), ssl="require", timeout=8),
+            timeout=10,
+        )
+        await connection.execute(
+            """
+            INSERT INTO public.fyers_sessions
+            (session_key, encrypted_access_token, expires_at, updated_at, provider, status)
+            VALUES ('primary',$1,$2,now(),'FYERS','CONNECTED')
+            ON CONFLICT (session_key) DO UPDATE SET
+                encrypted_access_token=EXCLUDED.encrypted_access_token,
+                expires_at=EXCLUDED.expires_at,
+                updated_at=now(),
+                provider='FYERS',
+                status='CONNECTED'
+            """,
+            encrypted_access_token,
+            expires_at,
+        )
+        return True
+    finally:
+        if connection is not None:
+            await connection.close()
+
+
+async def load_fyers_session(database_url: str) -> dict[str, Any] | None:
+    """Return the encrypted token record only when it has not expired."""
+    if not database_url:
+        return None
+    connection = None
+    try:
+        connection = await asyncio.wait_for(
+            asyncpg.connect(_dsn(database_url), ssl="require", timeout=8),
+            timeout=10,
+        )
+        row = await connection.fetchrow(
+            """
+            SELECT encrypted_access_token, expires_at
+            FROM public.fyers_sessions
+            WHERE session_key='primary' AND provider='FYERS'
+              AND status='CONNECTED' AND expires_at > now()
+            """
+        )
+        return dict(row) if row else None
+    finally:
+        if connection is not None:
+            await connection.close()
+
+
 async def get_storage_status(database_url: str) -> dict[str, Any]:
     if not database_url:
         return {"configured": False, "status": "NOT_CONFIGURED", "snapshot_count": 0}
