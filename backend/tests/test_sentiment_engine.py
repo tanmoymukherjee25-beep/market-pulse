@@ -86,3 +86,10 @@ def test_missing_constituent_quote_withholds_sentiment_score():
     assert payload["score_ready"] is False
     assert payload["score"] is None
     assert payload["coverage"]["nifty50_constituents"] == 49
+def test_missing_provider_timestamp_withholds_sentiment_score():
+    rows = _complete_snapshot()
+    rows[0]["v"].pop("tt")
+    payload = build_dashboard_payload([{"d": rows}])
+    assert payload["score_ready"] is False
+    assert payload["score"] is None
+    assert payload["quote_timestamp_quality"]["complete"] is False
