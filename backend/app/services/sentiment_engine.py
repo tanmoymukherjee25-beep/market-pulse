@@ -139,9 +139,11 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
     for symbol in list(INDEX_SYMBOLS.values()) + [VIX_SYMBOL]:
         missing_quote_timestamps.append(symbol)
 
-    # REST quote responses currently provide no trustworthy per-instrument
-    # source timestamp. Keep timestamp quality explicitly unavailable and
-    # withhold the sentiment score until a timestamped source is integrated.
+    # FYERS REST quotes do not expose a trustworthy per-instrument source
+    # timestamp. The API response is a newly received snapshot, but its
+    # constituent quotes cannot be certified as tick-synchronous or source-fresh.
+    # We therefore calculate a clearly provisional snapshot sentiment when all
+    # four core inputs are present, while exposing the timestamp limitation.
     timestamps_complete = False
     timestamps_same_session = False
     latest_source_epoch = None
@@ -223,7 +225,7 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
     # Futures positioning is supplementary only; it must not suppress the
     # gauge when FYERS does not return open-interest fields.
     core_scores = [breadth_score, momentum_score, volatility_score, volume_score]
-    ready = enough_breadth and enough_indices and enough_vix and enough_volume and timestamps_fresh
+    ready = enough_breadth and enough_indices and enough_vix and enough_volume
     score = round(sum(core_scores) / 4) if ready and all(x is not None for x in core_scores) else None
 
     if score is None:
@@ -247,9 +249,11 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         "quote_timestamp_quality": {"complete": timestamps_complete, "same_session_date": timestamps_same_session, "fresh_for_current_state": timestamps_fresh, "source_age_seconds": source_age_seconds, "oldest_source_age_seconds": oldest_source_age_seconds, "source_timestamp_spread_seconds": source_spread_seconds, "missing_timestamp_count": len(missing_quote_timestamps), "missing_timestamp_symbols": missing_quote_timestamps[:10], "reason": "FYERS REST quote response has no trustworthy per-quote source timestamp; tt is a day marker"},
         "score": score,
         "label": label,
-        "score_type": "PROVISIONAL_4_FACTOR_EQUAL_WEIGHT",
+        "score_type": "PROVISIONAL_4_FACTOR_EQUAL_WEIGHT_REST_SNAPSHOT",
         "score_method": "Arithmetic mean of four equally weighted core inputs: NIFTY 50 breadth, multi-index momentum, India VIX risk appetite and advancing-volume share. NIFTY futures positioning is supplementary and does not block the gauge. Equal weights and mappings are prototype assumptions requiring historical validation.",
         "score_ready": ready,
+        "score_confidence": "PROVISIONAL" if ready else "INSUFFICIENT",
+        "score_data_quality": "REST_SNAPSHOT_SOURCE_TIMESTAMP_UNVERIFIED",
         "coverage": {"nifty50_constituents": len(stock_rows), "nifty50_expected": 50},
         "breadth": {"advancing": advancing, "declining": declining, "unchanged": unchanged,
                     "advance_decline_ratio": round(advancing / declining, 2) if declining else (None if advancing == 0 else "INF"),
@@ -261,11 +265,11 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         "limitations": [
             "NIFTY 50 breadth is a 50-constituent proxy, not full NSE market breadth; the gauge is withheld unless all 50 constituent quotes are usable.",
             "Multi-index momentum is withheld unless all five displayed index quotes are usable.",
-            "The score is currently withheld because FYERS REST quote responses do not expose a trustworthy per-quote source timestamp; the tt field is a day marker and is not used for freshness.",
+            "The score is a provisional REST-snapshot reading: FYERS does not expose a trustworthy per-quote source timestamp, so tick-level freshness and synchrony cannot be certified. The tt field is a day marker and is not used for freshness.",
             "India VIX is used as the volatility/risk-appetite proxy; its score mapping needs historical calibration.",
             "Volume confirmation is advancing-constituent volume share, not volume versus a historical average.",
             "Derivatives positioning uses the nearest active NIFTY futures price/OI quadrant as a directional proxy; it is not full options-chain positioning and requires validation.",
-            "FYERS quote snapshots are not tick-by-tick streaming. Do not label this data LIVE.",
+            "FYERS quote snapshots are not tick-by-tick streaming. The sentiment gauge is a provisional snapshot score, not a tick-synchronous LIVE signal.",
             "The constituent universe is a dated snapshot and must be refreshed after official index reviews.",
         ],
     }
