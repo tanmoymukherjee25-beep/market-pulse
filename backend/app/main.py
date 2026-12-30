@@ -181,6 +181,44 @@ async def market_catalogue() -> dict:
 
 
 
+
+
+def _daily_performance(candles: list, today_ist) -> dict[str, float | None]:
+    """Calculate completed-session returns using daily candle closes.
+
+    1D compares the latest completed close with the prior completed close.
+    7D/30D/90D compare the latest completed close with the latest available
+    completed close on or before the calendar lookback date.
+    """
+    rows = []
+    for candle in candles or []:
+        if not isinstance(candle, (list, tuple)) or len(candle) < 5:
+            continue
+        try:
+            stamp = datetime.fromtimestamp(int(candle[0]), tz=timezone.utc).astimezone(IST)
+            close = float(candle[4])
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        if stamp.date() < today_ist and close > 0:
+            rows.append((stamp.date(), close))
+    rows.sort(key=lambda row: row[0])
+    # Deduplicate by session date, retaining the final candle if provider duplicates.
+    by_date = {day: close for day, close in rows}
+    sessions = sorted(by_date.items())
+    if len(sessions) < 2:
+        return {"1d": None, "7d": None, "30d": None, "90d": None}
+    latest_date, latest_close = sessions[-1]
+    result: dict[str, float | None] = {}
+    for key, days in (("1d", 1), ("7d", 7), ("30d", 30), ("90d", 90)):
+        if key == "1d":
+            base_close = sessions[-2][1]
+        else:
+            cutoff = today_ist - timedelta(days=days)
+            eligible = [close for day, close in sessions if day <= cutoff]
+            base_close = eligible[-1] if eligible else None
+        result[key] = round(((latest_close / base_close) - 1) * 100, 2) if base_close else None
+    return result
+
 @app.get("/api/market/dashboard")
 async def market_dashboard(request: Request) -> dict:
     """Return one consolidated snapshot for the dashboard and provisional sentiment engine.
@@ -220,7 +258,42 @@ async def market_dashboard(request: Request) -> dict:
         payloads = []
         for start in range(0, len(symbols), 50):
             payloads.append(await client.quotes(symbols[start:start + 50]))
-        return build_dashboard_payload(payloads, future_symbol)
+        result = build_dashboard_payload(payloads, future_symbol)
+
+        # Fetch daily candles for the five displayed indices and calculate
+        # completed-session returns. Requests are spaced to respect FYERS limits.
+        today_ist = datetime.now(IST).date()
+        history_from = today_ist - timedelta(days=120)
+        history_rows = []
+        for item in result["indices"]:
+            try:
+                history_payload = await client.history(
+                    item["symbol"], "D", history_from, today_ist
+                )
+                history_rows.append({
+                    "symbol": item["symbol"],
+                    "performance": _daily_performance(
+                        history_payload.get("candles", []), today_ist
+                    ),
+                    "status": "OK",
+                })
+            except FyersAPIError as history_exc:
+                history_rows.append({
+                    "symbol": item["symbol"],
+                    "performance": {"1d": None, "7d": None, "30d": None, "90d": None},
+                    "status": "UNAVAILABLE",
+                    "reason": str(history_exc),
+                })
+            await asyncio.sleep(0.25)
+
+        history_by_symbol = {row["symbol"]: row for row in history_rows}
+        for item in result["indices"]:
+            history_row = history_by_symbol.get(item["symbol"], {})
+            item["performance"] = history_row.get(
+                "performance", {"1d": None, "7d": None, "30d": None, "90d": None}
+            )
+            item["history_status"] = history_row.get("status", "UNAVAILABLE")
+        return result
     except FyersAPIError as exc:
         status = 401 if exc.status_code == 401 else 502
         raise HTTPException(status_code=status, detail=str(exc)) from exc
