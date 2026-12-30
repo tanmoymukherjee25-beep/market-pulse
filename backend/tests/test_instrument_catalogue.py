@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 from app.services.instrument_catalogue import (
     TARGET_INSTRUMENTS,
     build_coverage_report,
@@ -25,18 +27,28 @@ def test_index_discovery_requires_exact_ticker():
     assert [item["symbol"] for item in found] == ["NSE:NIFTY50-INDEX"]
 
 
-def test_commodity_discovery_returns_candidates_not_auto_selection():
+def test_commodity_discovery_only_returns_active_standard_futures_with_expiry():
     spec = next(item for item in TARGET_INSTRUMENTS if item.key == "GOLD")
+    future = int((datetime.now(timezone.utc) + timedelta(days=30)).timestamp())
+    expired = int((datetime.now(timezone.utc) - timedelta(days=30)).timestamp())
     master = snapshot("MCX_COM", {
-        "MCX:GOLDM-27JANFUT": {"symTicker": "MCX:GOLDM-27JANFUT", "expiryDate": "1790000000"},
-        "MCX:SILVER-27JANFUT": {"symTicker": "MCX:SILVER-27JANFUT"},
+        "MCX:GOLD27JANFUT": {
+            "symTicker": "MCX:GOLD27JANFUT", "expiryDate": str(future),
+            "tradeStatus": 1, "minLotSize": 1, "tickSize": 1,
+        },
+        "MCX:GOLDM27JANFUT": {"symTicker": "MCX:GOLDM27JANFUT", "expiryDate": str(future), "tradeStatus": 1},
+        "MCX:GOLD27NOVFUT": {"symTicker": "MCX:GOLD27NOVFUT", "expiryDate": str(expired), "tradeStatus": 1},
+        "MCX:GOLD27FEBFUT": {"symTicker": "MCX:GOLD27FEBFUT", "expiryDate": str(future), "tradeStatus": 0},
     })
     found = discover_instrument(spec, master)
-    assert len(found) == 1
-    assert found[0]["symbol"].startswith("MCX:GOLD")
+    assert [item["symbol"] for item in found] == ["MCX:GOLD27JANFUT"]
+    assert found[0]["expiry_date"] is not None
+    assert found[0]["lot_size"] == 1
 
 
-def test_coverage_report_marks_missing_master():
+def test_coverage_report_includes_eight_fyers_instruments_and_separate_bitcoin():
     report = build_coverage_report({})
-    assert len(report) == 8
-    assert all(item["status"] == "MASTER_NOT_LOADED" for item in report)
+    assert len(report) == 9
+    assert all(item["status"] == "MASTER_NOT_LOADED" for item in report[:8])
+    assert report[-1]["key"] == "BITCOIN"
+    assert report[-1]["status"] == "NOT_CONFIGURED"
