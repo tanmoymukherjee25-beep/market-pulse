@@ -15,7 +15,15 @@
   "crons": [
     {
       "path": "/api/market/collect",
-      "schedule": "*/5 9-15 * * 1-5"
+      "schedule": "45,50,55 3 * * 1-5"
+    },
+    {
+      "path": "/api/market/collect",
+      "schedule": "*/5 4-9 * * 1-5"
+    },
+    {
+      "path": "/api/market/collect",
+      "schedule": "0 10 * * 1-5"
     }
   ]
 }
