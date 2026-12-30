@@ -121,10 +121,19 @@ def build_coverage_report(
         candidates = discover_instrument(spec, snapshot)
         discovery_candidates = []
         if spec.instrument_kind == "index" and not candidates and spec.key == "NIFTY_SMALLCAP_250":
-            for item in find_symbols(snapshot, "SMALLCAP", limit=100):
-                ticker = str(item.get("symbol", ""))
-                label = str(item.get("exSymName") or item.get("symDetails") or "")
-                if ticker.upper().endswith("-INDEX") and "SMALLCAP" in (ticker + " " + label).upper():
+            # FYERS may abbreviate "Smallcap" as "SMLCAP" in provider tickers.
+            # Search both ticker and metadata fields; do not assume an -INDEX suffix.
+            seen_symbols: set[str] = set()
+            for term in ("SMALLCAP", "SMLCAP", "SMALL CAP", "NIFTY SMALL"):
+                for item in find_symbols(snapshot, term, limit=100):
+                    ticker = str(item.get("symbol", ""))
+                    label = str(item.get("exSymName") or item.get("symDetails") or "")
+                    searchable = (ticker + " " + label).upper()
+                    if not ticker or ticker in seen_symbols:
+                        continue
+                    if not any(token in searchable for token in ("SMALLCAP", "SMLCAP", "SMALL CAP")):
+                        continue
+                    seen_symbols.add(ticker)
                     discovery_candidates.append({
                         "symbol": ticker,
                         "provider_name": label,
