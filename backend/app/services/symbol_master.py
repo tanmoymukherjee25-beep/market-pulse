@@ -10,6 +10,7 @@ import httpx
 
 FYERS_SYMBOL_MASTERS = {
     "NSE_CM": "https://public.fyers.in/sym_details/NSE_CM_sym_master.json",
+    "NSE_FO": "https://public.fyers.in/sym_details/NSE_FO_sym_master.json",
     "MCX_COM": "https://public.fyers.in/sym_details/MCX_COM_sym_master.json",
 }
 
