@@ -266,25 +266,37 @@ async def market_dashboard(request: Request) -> dict:
         history_from = today_ist - timedelta(days=120)
         history_rows = []
         for item in result["indices"]:
-            try:
-                history_payload = await client.history(
-                    item["symbol"], "D", history_from, today_ist
-                )
-                history_rows.append({
-                    "symbol": item["symbol"],
-                    "performance": _daily_performance(
-                        history_payload.get("candles", []), today_ist
-                    ),
-                    "status": "OK",
-                })
-            except FyersAPIError as history_exc:
-                history_rows.append({
-                    "symbol": item["symbol"],
-                    "performance": {"1d": None, "7d": None, "30d": None, "90d": None},
-                    "status": "UNAVAILABLE",
-                    "reason": str(history_exc),
-                })
-            await asyncio.sleep(0.25)
+            history_payload = None
+            history_error = None
+            # FYERS may intermittently reject an index-history request or return
+            # a transient rate-limit response. Retry with backoff before marking
+            # that index unavailable; never substitute another index's values.
+            for attempt in range(3):
+                try:
+                    history_payload = await client.history(
+                        item["symbol"], "D", history_from, today_ist
+                    )
+                    candles = history_payload.get("candles", [])
+                    if candles:
+                        break
+                    history_error = "FYERS returned no daily candles for this symbol"
+                except FyersAPIError as history_exc:
+                    history_error = str(history_exc)
+                    if history_exc.status_code not in (None, 429, 502, 503) and "rate limit" not in str(history_exc).lower():
+                        break
+                if attempt < 2:
+                    await asyncio.sleep(1.0 * (2 ** attempt))
+            candles = (history_payload or {}).get("candles", [])
+            performance = _daily_performance(candles, today_ist) if candles else {
+                "1d": None, "7d": None, "30d": None, "90d": None
+            }
+            history_rows.append({
+                "symbol": item["symbol"],
+                "performance": performance,
+                "status": "OK" if candles and any(v is not None for v in performance.values()) else "UNAVAILABLE",
+                "reason": None if candles else history_error,
+            })
+            await asyncio.sleep(0.5)
 
         history_by_symbol = {row["symbol"]: row for row in history_rows}
         for item in result["indices"]:
