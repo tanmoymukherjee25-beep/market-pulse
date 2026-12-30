@@ -40,15 +40,18 @@ def _sentiment_label(label: str | None) -> str:
 
 
 def _observation_state(source_time: datetime | None, captured: datetime, market_state: str) -> str:
+    # FYERS Quotes API documents `tt` as "Today's time" (the day's start
+    # marker), not the last-trade or quote-generation timestamp. REST quote
+    # snapshots therefore cannot establish source freshness from `tt`.
+    # Keep them DELAYED until a timestamped streaming feed is implemented.
     if source_time is None:
-        return "MISSING"
+        return "DELAYED"
     age = (captured - source_time).total_seconds()
     if age < -60:
         return "ERROR"
     max_age = 300 if market_state == "TRADING_WINDOW" else 36 * 3600
     if age > max_age:
         return "STALE"
-    # FYERS REST quote snapshots are not a tick stream; never call them LIVE.
     return "DELAYED"
 
 
@@ -95,7 +98,10 @@ async def persist_market_snapshot(
                 instrument_id = instrument_ids.get(symbol)
                 if instrument_id is None:
                     continue
-                source_time = _epoch(values.get("tt"))
+                # Do not interpret FYERS quote field `tt` as a last-trade
+                # timestamp. It marks today's date/start, so source time is
+                # unknown for this REST snapshot; preserve the raw `tt` below.
+                source_time = None
                 state = _observation_state(source_time, captured, str(dashboard.get("market_state", "UNKNOWN")))
                 await connection.execute(
                     """
