@@ -77,7 +77,7 @@ def discover_instrument(
     # Standard-size contracts only. This deliberately excludes mini/micro
     # variants (e.g. GOLDM / SILVERM) rather than mixing unlike contracts.
     pattern = re.compile(
-        rf"^MCX:{re.escape(spec.commodity_code)}\\d{{2}}[A-Z]{{3}}FUT$",
+        "^MCX:" + re.escape(spec.commodity_code) + "[0-9]{2}[A-Z]{3}FUT$",
         re.IGNORECASE,
     )
     today = datetime.now(timezone.utc).date()
