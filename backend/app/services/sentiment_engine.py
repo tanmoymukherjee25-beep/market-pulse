@@ -56,6 +56,16 @@ def _clamp(value: float) -> float:
     return round(max(0.0, min(100.0, value)), 1)
 
 
+def _quote_epoch(value: Any) -> int | None:
+    number = _num(value)
+    if number is None or number <= 0:
+        return None
+    try:
+        return int(number)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _market_state(now: datetime) -> str:
     # Calendar holidays are not inferred; this is only a weekday/session-window check.
     if now.weekday() >= 5:
@@ -113,13 +123,37 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         })
 
     stock_rows = []
+    required_quote_epochs: list[int] = []
+    missing_quote_timestamps: list[str] = []
     for ticker in NIFTY50:
         symbol = f"NSE:{ticker}-EQ"
         v = quotes.get(symbol, {})
         change_pct = _num(v.get("chp"))
         volume = _num(v.get("volume"))
+        source_epoch = _quote_epoch(v.get("tt"))
         if change_pct is not None:
             stock_rows.append({"symbol": symbol, "change_pct": change_pct, "volume": max(0.0, volume or 0.0)})
+        if source_epoch is not None:
+            required_quote_epochs.append(source_epoch)
+        else:
+            missing_quote_timestamps.append(symbol)
+
+    for symbol in list(INDEX_SYMBOLS.values()) + [VIX_SYMBOL]:
+        source_epoch = _quote_epoch(quotes.get(symbol, {}).get("tt"))
+        if source_epoch is not None:
+            required_quote_epochs.append(source_epoch)
+        else:
+            missing_quote_timestamps.append(symbol)
+
+    source_dates = {datetime.fromtimestamp(epoch, tz=timezone.utc).astimezone(IST).date() for epoch in required_quote_epochs}
+    timestamps_complete = len(required_quote_epochs) == len(NIFTY50) + len(INDEX_SYMBOLS) + 1
+    timestamps_same_session = timestamps_complete and len(source_dates) == 1
+    latest_source_epoch = max(required_quote_epochs) if required_quote_epochs else None
+    earliest_source_epoch = min(required_quote_epochs) if required_quote_epochs else None
+    source_spread_seconds = latest_source_epoch - earliest_source_epoch if latest_source_epoch is not None and earliest_source_epoch is not None else None
+    source_age_seconds = int(now.timestamp()) - latest_source_epoch if latest_source_epoch is not None else None
+    trading_window = _market_state(now) == "TRADING_WINDOW"
+    timestamps_fresh = timestamps_same_session and source_age_seconds is not None and (source_age_seconds <= 300 if trading_window else source_age_seconds <= 36 * 3600)
 
     advancing = sum(1 for row in stock_rows if row["change_pct"] > 0)
     declining = sum(1 for row in stock_rows if row["change_pct"] < 0)
@@ -193,7 +227,7 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
     # Futures positioning is supplementary only; it must not suppress the
     # gauge when FYERS does not return open-interest fields.
     core_scores = [breadth_score, momentum_score, volatility_score, volume_score]
-    ready = enough_breadth and enough_indices and enough_vix and enough_volume
+    ready = enough_breadth and enough_indices and enough_vix and enough_volume and timestamps_fresh
     score = round(sum(core_scores) / 4) if ready and all(x is not None for x in core_scores) else None
 
     if score is None:
@@ -214,6 +248,7 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         "as_of": now.isoformat(),
         "market_state": _market_state(now),
         "data_state": "QUOTE_SNAPSHOT_NOT_TICK_STREAM",
+        "quote_timestamp_quality": {"complete": timestamps_complete, "same_session_date": timestamps_same_session, "fresh_for_current_state": timestamps_fresh, "source_age_seconds": source_age_seconds, "source_timestamp_spread_seconds": source_spread_seconds, "missing_timestamp_count": len(missing_quote_timestamps), "missing_timestamp_symbols": missing_quote_timestamps[:10]},
         "score": score,
         "label": label,
         "score_type": "PROVISIONAL_4_FACTOR_EQUAL_WEIGHT",
@@ -230,6 +265,7 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         "limitations": [
             "NIFTY 50 breadth is a 50-constituent proxy, not full NSE market breadth; the gauge is withheld unless all 50 constituent quotes are usable.",
             "Multi-index momentum is withheld unless all five displayed index quotes are usable.",
+            "The score is withheld unless all 50 constituent, five index and India VIX quote timestamps are present, on the same IST session date and fresh for the current market state.",
             "India VIX is used as the volatility/risk-appetite proxy; its score mapping needs historical calibration.",
             "Volume confirmation is advancing-constituent volume share, not volume versus a historical average.",
             "Derivatives positioning uses the nearest active NIFTY futures price/OI quadrant as a directional proxy; it is not full options-chain positioning and requires validation.",
