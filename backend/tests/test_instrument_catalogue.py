@@ -52,3 +52,25 @@ def test_coverage_report_includes_eight_fyers_instruments_and_separate_bitcoin()
     assert all(item["status"] == "MASTER_NOT_LOADED" for item in report[:8])
     assert report[-1]["key"] == "BITCOIN"
     assert report[-1]["status"] == "NOT_CONFIGURED"
+
+
+def test_smallcap_discovery_accepts_smlcap_abbreviation_without_index_suffix():
+    master = snapshot("NSE_CM", {
+        "NSE:NIFTYSMLCAP250": {
+            "symTicker": "NSE:NIFTYSMLCAP250",
+            "exSymName": "NIFTY SMLCAP 250",
+            "tradeStatus": 1,
+            "fyToken": "12345",
+        },
+        "NSE:NIFTYSMALLCAP100-INDEX": {
+            "symTicker": "NSE:NIFTYSMALLCAP100-INDEX",
+            "exSymName": "NIFTY SMALLCAP 100",
+            "tradeStatus": 1,
+            "fyToken": "67890",
+        },
+    })
+    report = build_coverage_report({"NSE_CM": master})
+    smallcap = next(item for item in report if item["key"] == "NIFTY_SMALLCAP_250")
+    symbols = {item["symbol"] for item in smallcap["discovery_candidates"]}
+    assert "NSE:NIFTYSMLCAP250" in symbols
+    assert "NSE:NIFTYSMALLCAP100-INDEX" in symbols
