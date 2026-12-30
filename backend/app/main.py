@@ -18,7 +18,12 @@ from app.services.fyers_client import FyersAPIError, FyersDataClient
 from app.services.symbol_master import fetch_symbol_master
 from app.services.instrument_catalogue import build_coverage_report
 from app.services.sentiment_engine import NIFTY50, INDEX_SYMBOLS, VIX_SYMBOL, MCX_SYMBOLS, build_dashboard_payload, select_nearest_nifty_future
-from app.services.market_store import persist_market_snapshot, get_storage_status
+from app.services.market_store import (
+    persist_market_snapshot,
+    get_storage_status,
+    store_fyers_session,
+    load_fyers_session,
+)
 
 app = FastAPI(
     title="market-pulse API",
@@ -95,6 +100,15 @@ async def fyers_callback(
         )
         token = str(payload["access_token"])
         encrypted = _token_fernet().encrypt(token.encode("utf-8")).decode("ascii")
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=_seconds_until_token_rollover())
+        if settings.database_url:
+            try:
+                await store_fyers_session(settings.database_url, encrypted, expires_at)
+            except Exception as store_exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail="FYERS login succeeded but secure server-side session storage failed",
+                ) from store_exc
     except (RuntimeError, ValueError, InvalidToken) as exc:
         raise HTTPException(status_code=502, detail="FYERS token exchange failed") from exc
 
