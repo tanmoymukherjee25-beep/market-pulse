@@ -3,39 +3,72 @@ from app.services.sentiment_engine import (
 )
 
 
-def _quote(symbol, chp=0.0, volume=1000, lp=100.0):
-    return {"n": symbol, "v": {"lp": lp, "ch": chp, "chp": chp,
-                                "high_price": lp + 1, "low_price": lp - 1,
-                                "volume": volume}}
+def _quote(symbol, chp=0.0, volume=1000, lp=100.0, **extra):
+    values = {
+        "lp": lp, "ch": chp, "chp": chp,
+        "high_price": lp + 1, "low_price": lp - 1,
+        "volume": volume,
+    }
+    values.update(extra)
+    return {"n": symbol, "v": values}
 
 
-def test_sentiment_score_requires_all_four_market_inputs():
+def _complete_snapshot():
     symbols = [f"NSE:{ticker}-EQ" for ticker in NIFTY50]
-    rows = [_quote(symbol, 1.0, 1000) for symbol in symbols]
-    rows += [_quote(symbol, 0.5, 0, 25000) for symbol in list(INDEX_SYMBOLS.values())[:3]]
+    # 35 advancing and 15 declining constituents.
+    rows = [
+        _quote(symbol, 1.0 if i < 35 else -0.5, 1000)
+        for i, symbol in enumerate(symbols)
+    ]
+    rows += [_quote(symbol, 0.4, 0, 25000) for symbol in INDEX_SYMBOLS.values()]
+    rows += [_quote(VIX_SYMBOL, 0.0, 0, 14.0)]
+    return rows
+
+
+def test_sentiment_score_requires_all_four_core_inputs():
+    rows = _complete_snapshot()
+    # Remove usable volume from every constituent: volume confirmation is absent.
+    for row in rows:
+        if row["n"].endswith("-EQ"):
+            row["v"]["volume"] = 0
     payload = build_dashboard_payload([{"d": rows}])
     assert payload["score"] is None
     assert payload["score_ready"] is False
-    assert payload["components"][4]["score"] is None
 
 
-def test_sentiment_score_is_provisional_when_four_inputs_are_available():
-    symbols = [f"NSE:{ticker}-EQ" for ticker in NIFTY50]
-    rows = [_quote(symbol, 1.0 if i < 35 else -0.5, 1000) for i, symbol in enumerate(symbols)]
-    rows += [_quote(symbol, 0.4, 0, 25000) for symbol in INDEX_SYMBOLS.values()]
-    rows += [_quote(VIX_SYMBOL, 0.0, 0, 14.0)]
-    future = _quote("NSE:NIFTY27JANFUT", 0.4, 0, 25000)
-    future["v"]["oichp"] = 5.0
-    rows.append(future)
-    payload = build_dashboard_payload([{"d": rows[:50]}, {"d": rows[50:]}], "NSE:NIFTY27JANFUT")
+def test_four_factor_score_is_equal_weighted_and_bounded():
+    payload = build_dashboard_payload([{"d": _complete_snapshot()}])
     assert payload["score_ready"] is True
-    assert isinstance(payload["score"], int)
-    assert 0 <= payload["score"] <= 100
-    assert payload["score_type"] == "PROVISIONAL_5_FACTOR_EQUAL_WEIGHT"
+    # Breadth 70, momentum 56.7, VIX 80, advancing-volume share 70.
+    assert payload["score"] == 69
+    assert payload["label"] == "GREED"
+    assert payload["score_type"] == "PROVISIONAL_4_FACTOR_EQUAL_WEIGHT"
     assert payload["components"][4]["score"] is None
     assert payload["coverage"]["nifty50_constituents"] == 50
+
+
+def test_derivatives_is_supplementary_and_does_not_change_core_score():
+    rows = _complete_snapshot()
+    base = build_dashboard_payload([{"d": rows}])
+    future = _quote(
+        "NSE:NIFTY27JANFUT", 0.4, 0, 25000, oichp=5.0
+    )
+    with_future = build_dashboard_payload(
+        [{"d": rows + [future]}], "NSE:NIFTY27JANFUT"
+    )
+    assert with_future["score"] == base["score"]
+    assert with_future["components"][4]["score"] is not None
 
 
 def test_constituent_universe_has_fifty_unique_tickers():
     assert len(NIFTY50) == 50
     assert len(set(NIFTY50)) == 50
+
+
+def test_missing_index_quote_does_not_allow_three_index_momentum():
+    rows = _complete_snapshot()
+    rows = [row for row in rows if row["n"] != list(INDEX_SYMBOLS.values())[0]]
+    payload = build_dashboard_payload([{"d": rows}])
+    # Four remaining indices are enough; a single missing index is tolerated.
+    assert payload["score_ready"] is True
+    assert payload["components"][1]["coverage"] == "4/5"
