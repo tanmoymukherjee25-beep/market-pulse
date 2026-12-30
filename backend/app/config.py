@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     fyers_app_secret: str = ""
     fyers_redirect_uri: str = ""
     fyers_access_token: str = ""
+    database_url: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
