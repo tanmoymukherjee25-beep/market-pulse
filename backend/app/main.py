@@ -18,6 +18,7 @@ from app.services.fyers_client import FyersAPIError, FyersDataClient
 from app.services.symbol_master import fetch_symbol_master
 from app.services.instrument_catalogue import build_coverage_report
 from app.services.sentiment_engine import NIFTY50, INDEX_SYMBOLS, VIX_SYMBOL, MCX_SYMBOLS, build_dashboard_payload, select_nearest_nifty_future
+from app.services.market_store import persist_market_snapshot, get_storage_status
 
 app = FastAPI(
     title="market-pulse API",
@@ -305,6 +306,11 @@ async def market_dashboard(request: Request) -> dict:
                 "performance", {"1d": None, "7d": None, "30d": None, "90d": None}
             )
             item["history_status"] = history_row.get("status", "UNAVAILABLE")
+
+        # Store raw provider observations and derived components for audit/backtesting.
+        result["historical_storage"] = await persist_market_snapshot(
+            settings.database_url, payloads, result
+        )
         return result
     except FyersAPIError as exc:
         status = 401 if exc.status_code == 401 else 502
@@ -313,6 +319,12 @@ async def market_dashboard(request: Request) -> dict:
         raise HTTPException(status_code=502, detail="Unable to retrieve consolidated FYERS market snapshot") from exc
     finally:
         await client.close()
+
+
+@app.get("/api/market/storage-status")
+async def market_storage_status() -> dict:
+    """Expose whether historical persistence is configured and collecting."""
+    return await get_storage_status(settings.database_url)
 
 
 @app.get("/api/market/quote")
