@@ -1,4 +1,3 @@
-import json
 from datetime import date
 
 import httpx
@@ -18,7 +17,7 @@ async def test_quotes_builds_authorized_request_and_returns_payload():
         return httpx.Response(200, json={"s": "ok", "d": []}, request=request)
 
     async with httpx.AsyncClient(
-        base_url="https://api-t1.fyers.in/data",
+        base_url="https://api-t1.fyers.in",
         transport=httpx.MockTransport(handler),
     ) as http:
         client = FyersDataClient("APP-100", "TOKEN", client=http)
@@ -26,7 +25,7 @@ async def test_quotes_builds_authorized_request_and_returns_payload():
 
     assert payload["s"] == "ok"
     assert seen == {
-        "path": "/quotes",
+        "path": "/data/quotes",
         "symbols": "NSE:NIFTY50-INDEX",
         "authorization": "APP-100:TOKEN",
     }
@@ -35,7 +34,7 @@ async def test_quotes_builds_authorized_request_and_returns_payload():
 @pytest.mark.asyncio
 async def test_quotes_rejects_over_standard_limit():
     async with httpx.AsyncClient(
-        base_url="https://api-t1.fyers.in/data",
+        base_url="https://api-t1.fyers.in",
         transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
     ) as http:
         client = FyersDataClient("APP-100", "TOKEN", client=http)
@@ -44,9 +43,38 @@ async def test_quotes_rejects_over_standard_limit():
 
 
 @pytest.mark.asyncio
+async def test_history_uses_documented_endpoint_and_parameters():
+    seen = {}
+
+    async def handler(request):
+        seen["path"] = request.url.path
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json={"s": "ok", "candles": []}, request=request)
+
+    async with httpx.AsyncClient(
+        base_url="https://api-t1.fyers.in",
+        transport=httpx.MockTransport(handler),
+    ) as http:
+        client = FyersDataClient("APP-100", "TOKEN", client=http)
+        payload = await client.history(
+            "NSE:NIFTY50-INDEX", "D", date(2025, 1, 1), date(2025, 1, 31)
+        )
+
+    assert payload["s"] == "ok"
+    assert seen["path"] == "/data/history"
+    assert seen["params"] == {
+        "symbol": "NSE:NIFTY50-INDEX",
+        "resolution": "D",
+        "date_format": "1",
+        "range_from": "2025-01-01",
+        "range_to": "2025-01-31",
+    }
+
+
+@pytest.mark.asyncio
 async def test_history_rejects_too_large_daily_range():
     async with httpx.AsyncClient(
-        base_url="https://api-t1.fyers.in/data",
+        base_url="https://api-t1.fyers.in",
         transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
     ) as http:
         client = FyersDataClient("APP-100", "TOKEN", client=http)
@@ -60,7 +88,7 @@ async def test_permission_error_is_explained():
         return httpx.Response(403, json={"s": "error", "message": "permission"}, request=request)
 
     async with httpx.AsyncClient(
-        base_url="https://api-t1.fyers.in/data",
+        base_url="https://api-t1.fyers.in",
         transport=httpx.MockTransport(handler),
     ) as http:
         client = FyersDataClient("APP-100", "TOKEN", client=http)
