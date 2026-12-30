@@ -1,3 +1,4 @@
+import hashlib
 from urllib.parse import parse_qs, urlparse
 
 from app.services.fyers_auth import (
@@ -24,6 +25,5 @@ def test_login_url_contains_required_parameters():
 
 
 def test_app_id_hash_uses_colon_separator():
-    assert calculate_app_id_hash("abc", "secret") == (
-        "e4d8b7f7a4f4e3b9e2f3c2b9c6f6d8d3"
-    ) or len(calculate_app_id_hash("abc", "secret")) == 64
+    expected = hashlib.sha256(b"abc:secret").hexdigest()
+    assert calculate_app_id_hash("abc", "secret") == expected
