@@ -130,37 +130,26 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         v = quotes.get(symbol, {})
         change_pct = _num(v.get("chp"))
         volume = _num(v.get("volume"))
-        source_epoch = _quote_epoch(v.get("tt"))
+        # FYERS REST quote field "tt" is a day marker, not a per-quote
+        # generation timestamp. Do not use it to infer freshness or synchrony.
         if change_pct is not None:
             stock_rows.append({"symbol": symbol, "change_pct": change_pct, "volume": max(0.0, volume or 0.0)})
-        if source_epoch is not None:
-            required_quote_epochs.append(source_epoch)
-        else:
-            missing_quote_timestamps.append(symbol)
+        missing_quote_timestamps.append(symbol)
 
     for symbol in list(INDEX_SYMBOLS.values()) + [VIX_SYMBOL]:
-        source_epoch = _quote_epoch(quotes.get(symbol, {}).get("tt"))
-        if source_epoch is not None:
-            required_quote_epochs.append(source_epoch)
-        else:
-            missing_quote_timestamps.append(symbol)
+        missing_quote_timestamps.append(symbol)
 
-    source_dates = {datetime.fromtimestamp(epoch, tz=timezone.utc).astimezone(IST).date() for epoch in required_quote_epochs}
-    timestamps_complete = len(required_quote_epochs) == len(NIFTY50) + len(INDEX_SYMBOLS) + 1
-    timestamps_same_session = timestamps_complete and len(source_dates) == 1
-    latest_source_epoch = max(required_quote_epochs) if required_quote_epochs else None
-    earliest_source_epoch = min(required_quote_epochs) if required_quote_epochs else None
-    source_spread_seconds = latest_source_epoch - earliest_source_epoch if latest_source_epoch is not None and earliest_source_epoch is not None else None
-    source_age_seconds = int(now.timestamp()) - latest_source_epoch if latest_source_epoch is not None else None
-    oldest_source_age_seconds = int(now.timestamp()) - earliest_source_epoch if earliest_source_epoch is not None else None
-    trading_window = _market_state(now) == "TRADING_WINDOW"
-    max_allowed_age = 300 if trading_window else 36 * 3600
-    timestamps_fresh = (
-        timestamps_same_session
-        and oldest_source_age_seconds is not None
-        and oldest_source_age_seconds >= -60
-        and oldest_source_age_seconds <= max_allowed_age
-    )
+    # REST quote responses currently provide no trustworthy per-instrument
+    # source timestamp. Keep timestamp quality explicitly unavailable and
+    # withhold the sentiment score until a timestamped source is integrated.
+    timestamps_complete = False
+    timestamps_same_session = False
+    latest_source_epoch = None
+    earliest_source_epoch = None
+    source_spread_seconds = None
+    source_age_seconds = None
+    oldest_source_age_seconds = None
+    timestamps_fresh = False
 
     advancing = sum(1 for row in stock_rows if row["change_pct"] > 0)
     declining = sum(1 for row in stock_rows if row["change_pct"] < 0)
@@ -255,7 +244,7 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         "as_of": now.isoformat(),
         "market_state": _market_state(now),
         "data_state": "QUOTE_SNAPSHOT_NOT_TICK_STREAM",
-        "quote_timestamp_quality": {"complete": timestamps_complete, "same_session_date": timestamps_same_session, "fresh_for_current_state": timestamps_fresh, "source_age_seconds": source_age_seconds, "oldest_source_age_seconds": oldest_source_age_seconds, "source_timestamp_spread_seconds": source_spread_seconds, "missing_timestamp_count": len(missing_quote_timestamps), "missing_timestamp_symbols": missing_quote_timestamps[:10]},
+        "quote_timestamp_quality": {"complete": timestamps_complete, "same_session_date": timestamps_same_session, "fresh_for_current_state": timestamps_fresh, "source_age_seconds": source_age_seconds, "oldest_source_age_seconds": oldest_source_age_seconds, "source_timestamp_spread_seconds": source_spread_seconds, "missing_timestamp_count": len(missing_quote_timestamps), "missing_timestamp_symbols": missing_quote_timestamps[:10], "reason": "FYERS REST quote response has no trustworthy per-quote source timestamp; tt is a day marker"},
         "score": score,
         "label": label,
         "score_type": "PROVISIONAL_4_FACTOR_EQUAL_WEIGHT",
@@ -272,7 +261,7 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         "limitations": [
             "NIFTY 50 breadth is a 50-constituent proxy, not full NSE market breadth; the gauge is withheld unless all 50 constituent quotes are usable.",
             "Multi-index momentum is withheld unless all five displayed index quotes are usable.",
-            "The score is withheld unless all 50 constituent, five index and India VIX quote timestamps are present, on the same IST session date and fresh for the current market state.",
+            "The score is currently withheld because FYERS REST quote responses do not expose a trustworthy per-quote source timestamp; the tt field is a day marker and is not used for freshness.",
             "India VIX is used as the volatility/risk-appetite proxy; its score mapping needs historical calibration.",
             "Volume confirmation is advancing-constituent volume share, not volume versus a historical average.",
             "Derivatives positioning uses the nearest active NIFTY futures price/OI quadrant as a directional proxy; it is not full options-chain positioning and requires validation.",
