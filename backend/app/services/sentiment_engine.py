@@ -189,9 +189,12 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
     enough_indices = len(valid_index_changes) >= 3
     enough_vix = vix_value is not None
     enough_volume = volume_score is not None
-    enough_derivatives = derivatives_score is not None
-    ready = enough_breadth and enough_indices and enough_vix and enough_volume and enough_derivatives
-    score = round(sum(available) / len(available)) if ready and len(available) == 5 else None
+    # Four independent core inputs drive the simple sentiment gauge.
+    # Futures positioning is supplementary only; it must not suppress the
+    # gauge when FYERS does not return open-interest fields.
+    core_scores = [breadth_score, momentum_score, volatility_score, volume_score]
+    ready = enough_breadth and enough_indices and enough_vix and enough_volume
+    score = round(sum(core_scores) / 4) if ready and all(x is not None for x in core_scores) else None
 
     if score is None:
         label = "INSUFFICIENT VERIFIED DATA"
@@ -213,8 +216,8 @@ def build_dashboard_payload(quote_payloads: list[dict[str, Any]], nifty_future_s
         "data_state": "QUOTE_SNAPSHOT_NOT_TICK_STREAM",
         "score": score,
         "label": label,
-        "score_type": "PROVISIONAL_5_FACTOR_EQUAL_WEIGHT",
-        "score_method": "Arithmetic mean of five equally weighted inputs: NIFTY 50 breadth, multi-index momentum, India VIX risk appetite, advancing-volume share and nearest NIFTY futures price/open-interest quadrant. Equal weights and mappings are prototype assumptions requiring historical validation.",
+        "score_type": "PROVISIONAL_4_FACTOR_EQUAL_WEIGHT",
+        "score_method": "Arithmetic mean of four equally weighted core inputs: NIFTY 50 breadth, multi-index momentum, India VIX risk appetite and advancing-volume share. NIFTY futures positioning is supplementary and does not block the gauge. Equal weights and mappings are prototype assumptions requiring historical validation.",
         "score_ready": ready,
         "coverage": {"nifty50_constituents": len(stock_rows), "nifty50_expected": 50},
         "breadth": {"advancing": advancing, "declining": declining, "unchanged": unchanged,
