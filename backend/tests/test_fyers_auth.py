@@ -5,6 +5,7 @@ from app.services.fyers_auth import (
     build_login_url,
     calculate_app_id_hash,
     create_oauth_state,
+    validate_oauth_state,
 )
 
 
@@ -13,6 +14,14 @@ def test_state_has_high_entropy_and_is_unique():
     second = create_oauth_state()
     assert len(first) >= 32
     assert first != second
+
+
+def test_state_validation_requires_matching_cookie():
+    state = create_oauth_state()
+    assert validate_oauth_state(state, state)
+    assert not validate_oauth_state(state, "different")
+    assert not validate_oauth_state(state, None)
+    assert not validate_oauth_state("", state)
 
 
 def test_login_url_contains_required_parameters():
