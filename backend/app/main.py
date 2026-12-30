@@ -17,7 +17,7 @@ from app.services.fyers_token import exchange_auth_code
 from app.services.fyers_client import FyersAPIError, FyersDataClient
 from app.services.symbol_master import fetch_symbol_master
 from app.services.instrument_catalogue import build_coverage_report
-from app.services.sentiment_engine import NIFTY50, INDEX_SYMBOLS, VIX_SYMBOL, MCX_SYMBOLS, build_dashboard_payload
+from app.services.sentiment_engine import NIFTY50, INDEX_SYMBOLS, VIX_SYMBOL, MCX_SYMBOLS, build_dashboard_payload, select_nearest_nifty_future
 
 app = FastAPI(
     title="market-pulse API",
@@ -31,6 +31,8 @@ IST = ZoneInfo("Asia/Kolkata")
 _CATALOGUE_CACHE: dict | None = None
 _CATALOGUE_CACHE_AT: datetime | None = None
 _CATALOGUE_CACHE_TTL = timedelta(hours=6)
+_NSE_FO_CACHE = None
+_NSE_FO_CACHE_AT: datetime | None = None
 
 
 def _token_fernet() -> Fernet:
@@ -194,15 +196,31 @@ async def market_dashboard(request: Request) -> dict:
     except (InvalidToken, ValueError, UnicodeError) as exc:
         raise HTTPException(status_code=401, detail="FYERS session is invalid or expired") from exc
 
+    global _NSE_FO_CACHE, _NSE_FO_CACHE_AT
+    future_symbol = None
+    now_utc = datetime.now(timezone.utc)
+    if _NSE_FO_CACHE is None or _NSE_FO_CACHE_AT is None or now_utc - _NSE_FO_CACHE_AT >= _CATALOGUE_CACHE_TTL:
+        try:
+            _NSE_FO_CACHE = await fetch_symbol_master("NSE_FO")
+            _NSE_FO_CACHE_AT = now_utc
+        except Exception:
+            # Preserve the rest of the dashboard if the derivatives master is temporarily unavailable.
+            _NSE_FO_CACHE = None
+            _NSE_FO_CACHE_AT = now_utc
+    if _NSE_FO_CACHE is not None:
+        future_symbol = select_nearest_nifty_future(_NSE_FO_CACHE.instruments)
+
     constituent_symbols = [f"NSE:{ticker}-EQ" for ticker in NIFTY50]
     other_symbols = list(INDEX_SYMBOLS.values()) + [VIX_SYMBOL] + list(MCX_SYMBOLS.values())
+    if future_symbol:
+        other_symbols.append(future_symbol)
     symbols = constituent_symbols + other_symbols
     client = FyersDataClient(settings.fyers_app_id, token)
     try:
         payloads = []
         for start in range(0, len(symbols), 50):
             payloads.append(await client.quotes(symbols[start:start + 50]))
-        return build_dashboard_payload(payloads)
+        return build_dashboard_payload(payloads, future_symbol)
     except FyersAPIError as exc:
         status = 401 if exc.status_code == 401 else 502
         raise HTTPException(status_code=status, detail=str(exc)) from exc
