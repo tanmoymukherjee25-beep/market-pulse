@@ -9,8 +9,15 @@ FYERS_AUTH_URL = "https://api-t1.fyers.in/api/v3/generate-authcode"
 
 
 def create_oauth_state() -> str:
-    """Generate a high-entropy state nonce; caller must store it server-side."""
+    """Create a high-entropy nonce; bind it to a short-lived HttpOnly cookie."""
     return secrets.token_urlsafe(32)
+
+
+def validate_oauth_state(returned_state: str, cookie_state: str | None) -> bool:
+    """Constant-time comparison for the state returned by FYERS and browser cookie."""
+    if not returned_state or not cookie_state:
+        return False
+    return secrets.compare_digest(returned_state, cookie_state)
 
 
 def build_login_url(app_id: str, redirect_uri: str, state: str) -> str:
