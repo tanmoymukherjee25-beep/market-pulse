@@ -28,7 +28,7 @@ TARGET_INSTRUMENTS = (
     InstrumentSpec("NIFTY_MIDCAP_150", "NIFTY MIDCAP 150", "NSE_CM",
                    ("NSE:NIFTYMIDCAP150-INDEX",)),
     InstrumentSpec("NIFTY_SMALLCAP_250", "NIFTY SMALLCAP 250", "NSE_CM",
-                   ("NSE:NIFTYSMALLCAP250-INDEX",)),
+                   ("NSE:NIFTYSMLCAP250-INDEX",)),
     InstrumentSpec("GOLD", "Gold (standard MCX futures)", "MCX_COM",
                    commodity_code="GOLD", instrument_kind="commodity_future"),
     InstrumentSpec("SILVER", "Silver (standard MCX futures)", "MCX_COM",
