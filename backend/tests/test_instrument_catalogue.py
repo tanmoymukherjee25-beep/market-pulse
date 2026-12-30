@@ -74,3 +74,23 @@ def test_smallcap_discovery_accepts_smlcap_abbreviation_without_index_suffix():
     symbols = {item["symbol"] for item in smallcap["discovery_candidates"]}
     assert "NSE:NIFTYSMLCAP250" in symbols
     assert "NSE:NIFTYSMALLCAP100-INDEX" in symbols
+
+
+def test_smallcap_250_uses_verified_fyers_symbol():
+    spec = next(item for item in TARGET_INSTRUMENTS if item.key == "NIFTY_SMALLCAP_250")
+    master = snapshot("NSE_CM", {
+        "NSE:NIFTYSMLCAP250-INDEX": {
+            "symTicker": "NSE:NIFTYSMLCAP250-INDEX",
+            "exSymName": "NIFTYSMLCAP250",
+            "tradeStatus": 1,
+            "fyToken": "verified-test-token",
+        },
+        "NSE:NIFTYSMALLCAP250-INDEX": {
+            "symTicker": "NSE:NIFTYSMALLCAP250-INDEX",
+            "exSymName": "unverified alternate",
+            "tradeStatus": 1,
+            "fyToken": "wrong-test-token",
+        },
+    })
+    found = discover_instrument(spec, master)
+    assert [item["symbol"] for item in found] == ["NSE:NIFTYSMLCAP250-INDEX"]
