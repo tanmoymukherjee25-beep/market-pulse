@@ -1,12 +1,111 @@
-from fastapi import FastAPI
+from __future__ import annotations
+
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+import hashlib
+
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import RedirectResponse
+
+from app.config import settings
+from app.services.fyers_auth import build_login_url, create_oauth_state, validate_oauth_state
+from app.services.fyers_token import exchange_auth_code
 
 app = FastAPI(
-    title="MARKET PULSE API",
-    version="0.1.0",
+    title="market-pulse API",
+    version="0.2.0",
     description="India-focused market data and sentiment intelligence API.",
 )
+
+STATE_COOKIE = "mp_fyers_oauth_state"
+TOKEN_COOKIE = "mp_fyers_session"
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def _token_fernet() -> Fernet:
+    if not settings.fyers_app_secret:
+        raise HTTPException(status_code=503, detail="FYERS server configuration is incomplete")
+    key = hashlib.sha256(settings.fyers_app_secret.encode("utf-8")).digest()
+    import base64
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def _seconds_until_token_rollover() -> int:
+    now = datetime.now(IST)
+    rollover = datetime.combine(now.date(), time(6, 30), tzinfo=IST)
+    if now >= rollover:
+        rollover += timedelta(days=1)
+    return max(60, int((rollover - now).total_seconds()))
 
 
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": "market-pulse-api"}
+
+
+@app.get("/api/fyers/login")
+async def fyers_login() -> RedirectResponse:
+    if not settings.fyers_app_id or not settings.fyers_redirect_uri:
+        raise HTTPException(status_code=503, detail="FYERS app ID or redirect URL is not configured")
+    state = create_oauth_state()
+    response = RedirectResponse(
+        build_login_url(settings.fyers_app_id, settings.fyers_redirect_uri, state),
+        status_code=302,
+    )
+    response.set_cookie(
+        STATE_COOKIE, state, max_age=600, httponly=True, secure=True,
+        samesite="lax", path="/api/fyers",
+    )
+    return response
+
+
+@app.get("/api/fyers/callback")
+async def fyers_callback(
+    request: Request,
+    response: Response,
+    auth_code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    s: str | None = Query(default=None),
+) -> dict[str, str]:
+    cookie_state = request.cookies.get(STATE_COOKIE)
+    if not validate_oauth_state(state or "", cookie_state):
+        raise HTTPException(status_code=400, detail="OAuth state is missing or does not match")
+    if s == "error" or not auth_code:
+        raise HTTPException(status_code=400, detail="FYERS authorization was not completed")
+    if not settings.fyers_app_id or not settings.fyers_app_secret:
+        raise HTTPException(status_code=503, detail="FYERS server credentials are not configured")
+
+    try:
+        payload = await exchange_auth_code(
+            settings.fyers_app_id, settings.fyers_app_secret, auth_code
+        )
+        token = str(payload["access_token"])
+        encrypted = _token_fernet().encrypt(token.encode("utf-8")).decode("ascii")
+    except (RuntimeError, ValueError, InvalidToken) as exc:
+        raise HTTPException(status_code=502, detail="FYERS token exchange failed") from exc
+
+    response.delete_cookie(STATE_COOKIE, path="/api/fyers", secure=True, httponly=True, samesite="lax")
+    response.set_cookie(
+        TOKEN_COOKIE, encrypted, max_age=_seconds_until_token_rollover(),
+        httponly=True, secure=True, samesite="lax", path="/",
+    )
+    return {"status": "connected", "provider": "FYERS", "token_storage": "encrypted_http_only_cookie"}
+
+
+@app.get("/api/fyers/status")
+async def fyers_status(request: Request) -> dict[str, bool | str]:
+    encrypted = request.cookies.get(TOKEN_COOKIE)
+    if not encrypted:
+        return {"connected": False, "provider": "FYERS"}
+    try:
+        _token_fernet().decrypt(encrypted.encode("ascii"))
+    except (InvalidToken, ValueError):
+        return {"connected": False, "provider": "FYERS"}
+    return {"connected": True, "provider": "FYERS"}
+
+
+@app.post("/api/fyers/logout")
+async def fyers_logout(response: Response) -> dict[str, str]:
+    response.delete_cookie(TOKEN_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    return {"status": "disconnected", "provider": "FYERS"}
